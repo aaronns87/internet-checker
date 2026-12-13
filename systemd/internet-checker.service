@@ -1,0 +1,15 @@
+[Unit]
+Description=Internet watchdog (Tuya plug power-cycle)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/rpi/internet-checker
+ExecStart=/home/rpi/internet-checker/.venv/bin/python /home/rpi/internet-checker/checker.py loop
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

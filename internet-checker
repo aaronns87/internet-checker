@@ -1,0 +1,177 @@
+#!/bin/bash
+# Helper for the internet-checker watchdog on this Pi.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+PY="$ROOT/.venv/bin/python"
+UNIT="internet-checker.service"
+
+if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" ]]; then
+  BOLD=$'\033[1m'
+  DIM=$'\033[2m'
+  CYAN=$'\033[1;36m'
+  GREEN=$'\033[1;32m'
+  RED=$'\033[1;31m'
+  YEL=$'\033[1;33m'
+  RST=$'\033[0m'
+else
+  BOLD=""; DIM=""; CYAN=""; GREEN=""; RED=""; YEL=""; RST=""
+fi
+
+hr() { printf '%s\n' "${DIM}────────────────────────────────────────${RST}"; }
+
+banner() {
+  local title="$1" sub="${2:-}"
+  echo
+  hr
+  printf '%s%s%s\n' "$CYAN" "$title" "$RST"
+  if [[ -n "$sub" ]]; then
+    printf '%s%s%s\n' "$DIM" "$sub" "$RST"
+  fi
+  hr
+}
+
+ok()   { printf '%s✓%s  %s\n' "$GREEN" "$RST" "$1"; }
+err()  { printf '%s✗%s  %s\n' "$RED" "$RST" "$1" >&2; }
+info() { printf '%s·%s  %s\n' "$DIM" "$RST" "$1"; }
+
+usage() {
+  banner "internet-checker" "WAN watchdog · sbb router plug"
+  cat <<EOF
+${BOLD}Usage${RST}  ./internet-checker ${CYAN}<command>${RST}
+
+${BOLD}Service${RST}
+  ${CYAN}start${RST}            start background watchdog
+  ${CYAN}stop${RST}             stop watchdog
+  ${CYAN}restart${RST}          restart (reload config.env)
+  ${CYAN}force-restart${RST}    reset-failed, then restart
+  ${CYAN}enable${RST}           start on boot
+  ${CYAN}disable${RST}          do not start on boot
+  ${CYAN}status${RST}           checker + service
+  ${CYAN}log${RST}              follow logs/checker.log
+
+${BOLD}Checks / plug${RST}
+  ${CYAN}once${RST}             one internet check
+  ${YEL}force${RST}            ${YEL}power-cycle the router now${RST}
+  ${CYAN}simulate${RST}         dry-run (does not cut power)
+  ${CYAN}plug-status${RST}      live Tuya DPS
+  ${CYAN}devices${RST}          list devices.json  ${DIM}(--keys)${RST}
+  ${CYAN}unlock${RST}           clear cooldown / fail count
+EOF
+}
+
+need_py() {
+  if [[ ! -x "$PY" ]]; then
+    err "missing venv python at $PY"
+    exit 1
+  fi
+}
+
+unit_line() {
+  local active enabled pid
+  active="$(systemctl --user is-active "$UNIT" 2>/dev/null || true)"
+  enabled="$(systemctl --user is-enabled "$UNIT" 2>/dev/null || true)"
+  pid="$(systemctl --user show -p MainPID --value "$UNIT" 2>/dev/null || echo 0)"
+  local a
+  case "$active" in
+    active) a="${GREEN}active${RST}" ;;
+    failed) a="${RED}failed${RST}" ;;
+    inactive|dead) a="${DIM}inactive${RST}" ;;
+    *) a="${YEL}${active:-unknown}${RST}" ;;
+  esac
+  printf '  %sservice%s         %s  %s  pid %s\n' "$DIM" "$RST" "$a" "$enabled" "$pid"
+}
+
+cmd_start() {
+  banner "start" "$UNIT"
+  systemctl --user start "$UNIT"
+  unit_line
+  ok "watchdog started"
+}
+
+cmd_stop() {
+  banner "stop" "$UNIT"
+  need_py
+  "$PY" "$ROOT/checker.py" stop >/dev/null || true
+  systemctl --user stop "$UNIT"
+  unit_line
+  ok "watchdog stopped"
+}
+
+cmd_restart() {
+  banner "restart" "$UNIT"
+  systemctl --user restart "$UNIT"
+  unit_line
+  ok "watchdog restarted"
+}
+
+cmd_force_restart() {
+  banner "force-restart" "$UNIT"
+  systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+  systemctl --user restart "$UNIT"
+  unit_line
+  ok "watchdog restarted"
+}
+
+cmd_enable() {
+  banner "enable" "start on boot"
+  systemctl --user enable --now "$UNIT"
+  unit_line
+  ok "enabled"
+}
+
+cmd_disable() {
+  banner "disable" "do not start on boot"
+  systemctl --user disable --now "$UNIT"
+  unit_line
+  ok "disabled"
+}
+
+cmd_status() {
+  need_py
+  "$PY" "$ROOT/checker.py" status
+  echo
+  unit_line
+}
+
+cmd_log() {
+  local lines="${1:-80}"
+  banner "log" "logs/checker.log  (Ctrl-C to stop)"
+  mkdir -p "$ROOT/logs"
+  touch "$ROOT/logs/checker.log"
+  exec tail -n "$lines" -F "$ROOT/logs/checker.log"
+}
+
+cmd_py() {
+  need_py
+  exec "$PY" "$ROOT/checker.py" "$@"
+}
+
+main() {
+  local cmd="${1:-}"
+  if [[ -z "$cmd" || "$cmd" == "-h" || "$cmd" == "--help" ]]; then
+    usage
+    exit 0
+  fi
+  shift || true
+
+  case "$cmd" in
+    start) cmd_start ;;
+    stop) cmd_stop ;;
+    restart) cmd_restart ;;
+    force-restart|forcerestart) cmd_force_restart ;;
+    enable) cmd_enable ;;
+    disable) cmd_disable ;;
+    status) cmd_status ;;
+    log) cmd_log "${1:-80}" ;;
+    once|force|unlock|plug-status|simulate|devices) cmd_py "$cmd" "$@" ;;
+    *)
+      err "unknown command: $cmd"
+      echo
+      usage
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"

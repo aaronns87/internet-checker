@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+PY="$ROOT/.venv/bin/python"
+if [[ ! -x "$PY" ]]; then
+  echo "missing venv python at $PY" >&2
+  exit 1
+fi
+exec "$PY" "$ROOT/volta.py" "$@"

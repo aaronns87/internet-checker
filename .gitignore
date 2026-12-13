@@ -1,0 +1,14 @@
+.venv/
+state/
+logs/
+
+# Local secrets and Tuya dumps
+config.env
+tinytuya.json
+tuya-raw.json
+devices.json
+snapshot.json
+sbb-router.txt
+*.pem
+.env
+.env.*
