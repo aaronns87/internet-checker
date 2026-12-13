@@ -16,6 +16,8 @@ import ui
 
 ROOT = Path(__file__).resolve().parent
 DEVICES_PATH = ROOT / "devices.json"
+CONFIG_PATH = ROOT / "config.env"
+DISCOVER_COOLDOWN_SEC = 45
 
 POWER_CODES = ("cur_power",)
 VOLT_CODES = ("cur_voltage",)
@@ -45,6 +47,137 @@ def load_devices() -> list[dict]:
         elif dev.get("category") == "cz":
             plugs.append(dev)
     return plugs
+
+
+def load_config_optional() -> dict[str, str]:
+    cfg: dict[str, str] = {}
+    if not CONFIG_PATH.exists():
+        return cfg
+    for raw in CONFIG_PATH.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        cfg[key.strip()] = value.strip()
+    return cfg
+
+
+def fixed_ips(cfg: dict[str, str]) -> set[str]:
+    ips: set[str] = set()
+    plug = (cfg.get("PLUG_IP") or "").strip()
+    if plug and plug not in ("someIp",):
+        ips.add(plug)
+    extra = cfg.get("VOLTA_FIXED_IPS") or ""
+    for part in extra.split(","):
+        p = part.strip()
+        if p:
+            ips.add(p)
+    return ips
+
+
+def is_fixed_device(dev: dict, reserved: set[str], cfg: dict[str, str]) -> bool:
+    did = str(dev.get("id") or "").strip()
+    plug_id = (cfg.get("PLUG_ID") or "").strip()
+    if plug_id and did == plug_id:
+        return True
+    ip = str(dev.get("ip") or "").strip()
+    return bool(ip) and ip in reserved
+
+
+def load_devices_file_raw():
+    data = json.loads(DEVICES_PATH.read_text(encoding="utf-8"))
+    return data
+
+
+def persist_device_ips(updates: dict[str, dict]) -> None:
+    """updates: device_id -> {ip, version?}"""
+    if not updates:
+        return
+    data = load_devices_file_raw()
+    wrapped = isinstance(data, dict)
+    devices = data.get("devices", data.get("result", [])) if wrapped else data
+    if not isinstance(devices, list):
+        return
+    for dev in devices:
+        if not isinstance(dev, dict):
+            continue
+        did = str(dev.get("id") or "")
+        if did not in updates:
+            continue
+        info = updates[did]
+        if info.get("ip"):
+            dev["ip"] = info["ip"]
+        if info.get("version"):
+            dev["version"] = info["version"]
+    text = json.dumps(data, indent=4, ensure_ascii=False) + "\n"
+    DEVICES_PATH.write_text(text, encoding="utf-8")
+
+
+def lan_index(*, scantime: int = 8) -> dict[str, dict]:
+    import tinytuya
+
+    raw = tinytuya.deviceScan(
+        verbose=False,
+        poll=False,
+        color=False,
+        byID=True,
+        maxretry=scantime,
+    )
+    found: dict[str, dict] = {}
+    if not isinstance(raw, dict):
+        return found
+    for key, info in raw.items():
+        if not isinstance(info, dict):
+            continue
+        did = str(info.get("gwId") or info.get("id") or key)
+        ip = str(info.get("ip") or "").strip()
+        ver = info.get("version") or info.get("ver")
+        if did and ip:
+            found[did] = {"ip": ip, "version": str(ver) if ver else None}
+    return found
+
+
+def rediscover(
+    plugs: list[dict],
+    reserved: set[str],
+    cfg: dict[str, str],
+    *,
+    only_ids: set[str] | None = None,
+) -> list[str]:
+    """Update DHCP plugs from LAN broadcast. Returns human notes."""
+    targets = []
+    for dev in plugs:
+        did = str(dev.get("id") or "")
+        if only_ids is not None and did not in only_ids:
+            continue
+        if is_fixed_device(dev, reserved, cfg):
+            continue
+        targets.append(dev)
+    if not targets:
+        return []
+    ui.note("scanning LAN for DHCP plugs…")
+    sys.stdout.flush()
+    found = lan_index()
+    updates: dict[str, dict] = {}
+    notes: list[str] = []
+    for dev in targets:
+        did = str(dev.get("id") or "")
+        hit = found.get(did)
+        if not hit:
+            notes.append(f"{dev.get('name')}: not seen on LAN")
+            continue
+        old = str(dev.get("ip") or "")
+        new = hit["ip"]
+        if old != new:
+            notes.append(f"{dev.get('name')}: {old or '—'} → {new}")
+        else:
+            notes.append(f"{dev.get('name')}: still {new}")
+        dev["ip"] = new
+        if hit.get("version"):
+            dev["version"] = hit["version"]
+        updates[did] = hit
+    persist_device_ips(updates)
+    return notes
 
 
 def find_dps(mapping: dict, codes: tuple[str, ...]) -> tuple[str, dict] | None:
@@ -448,6 +581,7 @@ def render(
     *,
     interval: int,
     tick: int,
+    discover_notes: list[str] | None = None,
 ) -> None:
     now = time.strftime("%H:%M:%S")
     span = tick * interval
@@ -467,6 +601,10 @@ def render(
         color = CHART_COLORS[i % len(CHART_COLORS)]
         chart_series.append((r["name"], history.get(r["id"], []), color))
     draw_voltage_chart(chart_series)
+    if discover_notes:
+        ui.section("Discovery")
+        for line in discover_notes[-6:]:
+            ui.note(line)
     print()
     ui.note("Ctrl-C to stop")
     sys.stdout.flush()
@@ -487,6 +625,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Live Tuya plug power/voltage")
     parser.add_argument("-n", "--interval", type=int, default=10, help="refresh seconds (default 10)")
     parser.add_argument("--once", action="store_true", help="single snapshot, then exit")
+    parser.add_argument("--no-discover", action="store_true", help="do not LAN-scan for DHCP IP changes")
     args = parser.parse_args()
     interval = max(1, args.interval)
 
@@ -495,6 +634,22 @@ def main() -> int:
         ui.error("no plugs with power/voltage DPS in devices.json")
         return 1
 
+    cfg = load_config_optional()
+    reserved = fixed_ips(cfg)
+    discover_notes: list[str] = []
+    last_discover = 0.0
+
+    def maybe_discover(force: bool, only_ids: set[str] | None = None) -> None:
+        nonlocal last_discover, discover_notes
+        if args.no_discover:
+            return
+        if not force and (time.time() - last_discover) < DISCOVER_COOLDOWN_SEC:
+            return
+        notes = rediscover(plugs, reserved, cfg, only_ids=only_ids)
+        last_discover = time.time()
+        if notes:
+            discover_notes = notes
+
     tick = 0
     history: dict[str, list[tuple[float, float | None]]] = {}
     hide_cursor()
@@ -502,6 +657,27 @@ def main() -> int:
         while True:
             tick += 1
             results = poll_all(plugs)
+            if tick == 1:
+                failed_dhcp = {
+                    r["id"]
+                    for r in results
+                    if not r["ok"]
+                    and r["id"]
+                    and not is_fixed_device({"ip": r["ip"], "id": r["id"]}, reserved, cfg)
+                }
+                if failed_dhcp or any(not str(d.get("ip") or "").strip() for d in plugs):
+                    maybe_discover(force=True, only_ids=failed_dhcp or None)
+                    results = poll_all(plugs)
+            else:
+                failed_dhcp = {
+                    r["id"]
+                    for r in results
+                    if not r["ok"]
+                    and not is_fixed_device({"ip": r["ip"], "id": r["id"]}, reserved, cfg)
+                }
+                if failed_dhcp:
+                    maybe_discover(force=False, only_ids=failed_dhcp)
+                    results = poll_all(plugs)
             ts = time.time()
             for r in results:
                 hist = history.setdefault(r["id"], [])
@@ -509,7 +685,14 @@ def main() -> int:
                 del hist[:-HISTORY_LEN]
             if sys.stdout.isatty() and not args.once:
                 clear_screen()
-            render(plugs, results, history, interval=interval, tick=tick)
+            render(
+                plugs,
+                results,
+                history,
+                interval=interval,
+                tick=tick,
+                discover_notes=discover_notes,
+            )
             if args.once:
                 failed = [r for r in results if not r["ok"]]
                 return 1 if failed else 0

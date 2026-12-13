@@ -233,6 +233,8 @@ Tuya’s portal labels move around; if **Create Cloud Project** is missing, look
 
 Polls every smart plug in `devices.json` that exposes power + voltage DPS (TinyTuya `cur_power` / `cur_voltage`). Parallel LAN status, horizontal cards, voltage-over-time chart (same Y → dots side by side per device). Read-only.
 
+If a plug is unreachable (typical after a router reboot when DHCP issues a new address), volta **UDP-scans the LAN** and remaps it by Tuya device id, then writes the new IP into `devices.json`. The watchdog plug (`PLUG_IP` / `PLUG_ID`) and any `VOLTA_FIXED_IPS` are left alone. `--no-discover` skips this. A rescan is at most every 45s while devices stay down.
+
 ## Layout
 
 ```
