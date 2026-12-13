@@ -80,15 +80,123 @@ Copy `config.env.example` → `config.env`. All intervals are **seconds**. Reloa
 
 **Never commit `config.env`.** The local key, TinyTuya cloud credentials (`tinytuya.json`), and wizard dumps (`devices.json`, `tuya-raw.json`, `snapshot.json`) are gitignored.
 
-### Local key
+### Local key (Tuya Developer Platform)
 
-`PLUG_KEY` is the Smart Life **local key**, not the Tuya IoT Access Secret.
+`PLUG_KEY` is the Smart Life **device local key**. It is **not** the cloud **Access ID / Access Secret**, and it is not shown in the Smart Life app UI. You pull it once from Tuya Cloud, then this project talks to the plug **on the LAN** (TCP 6668). Re-pairing or resetting the plug **changes** the local key.
 
-1. Pair the plug on the **owner** Smart Life account (not a guest).
-2. Create a Tuya IoT [cloud project](https://iot.tuya.com) (Smart Home, data centre matching the app — often **Central Europe** / TinyTuya region `eu`).
-3. Subscribe **IoT Core** + **Authorization**. Link the app: **Devices → Link Tuya App Account**.
-4. From this directory: `.venv/bin/python -m tinytuya wizard -nocolor -yes` (reuses `tinytuya.json` after the first run).
-5. Copy `"key"` for your plug into `PLUG_KEY`. Re-pair resets the key.
+Official console: [platform.tuya.com](https://platform.tuya.com) (same login as [iot.tuya.com](https://iot.tuya.com)). Docs: [Smart Home PaaS wizard](https://developer.tuya.com/en/docs/iot/Platform_Configuration_smarthome?id=Kamcgamwoevrx).
+
+#### 1. Pair the plug in Smart Life
+
+1. Install **Smart Life** or **Tuya Smart** (not a guest/shared account).
+2. Add the plug on Wi-Fi as usual.
+3. Note the app **region**: **Me → Settings → Account and Security → Region**. The cloud project data centre **must** match this, or the device list will be empty.
+
+#### 2. Create a cloud project
+
+1. Register / log in at [platform.tuya.com](https://platform.tuya.com). If it asks for account type, you can skip industry onboarding.
+2. Left nav: **Cloud** → **Development** (or **Cloud Project**) → **Create Cloud Project**.
+3. Fill in:
+
+   | Field | What to choose |
+   |---|---|
+   | Project name | Anything (e.g. `home`) |
+   | Industry | Smart Home |
+   | Development method | **Smart Home** |
+   | Data centre | Must serve your Smart Life region. Europe is often **Central Europe** (TinyTuya `eu`), not Western Europe (`eu-w`). US is typically Western America (`us`) or Eastern America (`us-e`). UK users often need Central Europe. |
+
+4. On **Authorize API Services**, keep at least:
+   - **IoT Core** (sometimes shown as trial; renew when it expires or the wizard returns permission errors)
+   - **Authorization**
+   - **Smart Home Basic Service** / **Industry Basic Service**
+   - **Device Status Notification**
+5. Click **Authorize**. Disable popup blockers; Subscribe can fail silently otherwise.
+6. Open the project **Overview**. Copy:
+   - **Access ID / Client ID** → TinyTuya “API ID”
+   - **Access Secret / Client Secret** → TinyTuya “Secret” (eye icon to reveal)
+
+   These two are **cloud** credentials. Do not put them in `PLUG_KEY`. TinyTuya stores them in gitignored `tinytuya.json`.
+
+#### 3. Subscribe APIs if the wizard was skipped
+
+**Service API** (or **Cloud Services**) on the project:
+
+- Confirm **IoT Core** and **Authorization** are listed and **authorized to this project**.
+- If missing: subscribe again → **Go to Authorize** → select the API group → Subscribe.
+
+**IoT Core trial expired:** Cloud → Project Management → **Upgrade IoT Core Plan** / **Extend trial period** (free trial questionnaire). Until that is active, the wizard cannot list local keys.
+
+#### 4. Link the Smart Life account
+
+1. Project → **Devices** → **Link Tuya App Account** (sometimes **Link App Account**).
+2. **Add App Account**.
+3. Linking: **Automatic** is fine. Permission **Read only** is enough for TinyTuya to fetch keys (you still send LAN commands yourself).
+4. Scan the QR code with Smart Life: **Me** → the **scan / `[..]`** button (upper right), not the camera app.
+5. Confirm on the phone.
+6. **Devices → All Devices**: your plugs must appear. If the list is empty, the **data centre does not match** the app region — edit the project or create a new one with another centre (try Central Europe vs Western Europe) and link again.
+
+#### 5. Optional: LAN scan (device id + version, not the key)
+
+On the Pi, with the venv:
+
+```bash
+cd ~/internet-checker   # or your clone path
+.venv/bin/python -m tinytuya scan
+```
+
+UDP 6666/6667/7000 and TCP 6668 must be allowed on the LAN. You get **Address**, **Device ID**, **Version** (`3.3`, `3.4`, `3.5`, …). The **key** field stays empty until the wizard.
+
+Put `PLUG_IP` (prefer a DHCP reservation), `PLUG_ID`, and `PLUG_VERSION` into `config.env`.
+
+#### 6. TinyTuya wizard (this is what prints `PLUG_KEY`)
+
+First run (interactive):
+
+```bash
+cd ~/internet-checker
+.venv/bin/python -m tinytuya wizard
+```
+
+Prompts:
+
+| Wizard asks | Use |
+|---|---|
+| API ID | Access ID from Overview |
+| Secret | Access Secret from Overview |
+| Region | TinyTuya code for the **project data centre**: `eu`, `eu-w`, `us`, `us-e`, `cn`, `in`, `sg` |
+| Device ID | From the scan, or type `scan`, or copy an id from **Devices → All Devices** |
+
+It writes `devices.json`, `tuya-raw.json`, and `tinytuya.json` (all gitignored). Find your plug’s `"key"` in `devices.json`.
+
+```bash
+./internet-checker devices --keys
+```
+
+Copy that key into `config.env` as `PLUG_KEY=...` (`chmod 600 config.env`), then:
+
+```bash
+./internet-checker restart
+./internet-checker simulate
+./internet-checker plug-status
+```
+
+Later refreshes (credentials already in `tinytuya.json`):
+
+```bash
+.venv/bin/python -m tinytuya wizard -nocolor -yes
+```
+
+#### Troubleshooting
+
+| Symptom | What to try |
+|---|---|
+| Empty device list after QR | Wrong data centre vs Smart Life region; relink on a new project |
+| Wizard `permission deny` | IoT Core / Authorization not subscribed or trial expired |
+| Scan finds the plug, `simulate` fails | Wrong `PLUG_KEY` or `PLUG_VERSION`; re-run wizard after a re-pair |
+| QR will not scan | Disable dark-reader / theme extensions on the console page |
+| Guest Smart Life user | Use the **owner** account; guest links get dropped |
+
+Tuya’s portal labels move around; if **Create Cloud Project** is missing, look under **Cloud → Development / Project Management**.
 
 ## CLI
 
@@ -142,7 +250,7 @@ Unit: `~/.config/systemd/user/internet-checker.service` → `checker.py loop`, `
 ## Security notes
 
 - Local Tuya traffic is LAN-only; the **local key** is the credential that matters.
-- Device id and RFC1918 IP in `config.env.example` identify this household’s plug; they are **not** enough to switch it from the internet.
+- Device id and LAN IP belong in `config.env` only; they are **not** enough to switch a plug from the internet without the local key.
 - `chmod 600` on `config.env` and wizard dumps.
 
 ## License
