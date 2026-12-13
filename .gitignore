@@ -9,6 +9,7 @@ tuya-raw.json
 devices.json
 snapshot.json
 sbb-router.txt
+*-router.txt
 *.pem
 .env
 .env.*

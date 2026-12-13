@@ -5,8 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/rpi/internet-checker
-ExecStart=/home/rpi/internet-checker/.venv/bin/python /home/rpi/internet-checker/checker.py loop
+WorkingDirectory=%h/internet-checker
+ExecStart=%h/internet-checker/.venv/bin/python %h/internet-checker/checker.py loop
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1

@@ -2,7 +2,9 @@
 
 Small Raspberry Pi watchdog that **power-cycles an ISP router** through a Tuya smart plug when WAN is down, plus **`volta`**: a live terminal dashboard for plug voltage and power.
 
-This repository is the owner’s home setup (Pi hostname `rpi`, plug **sbb router**). Fork it and point `config.env` at your own device. **Pull requests and issues are not accepted** (see [Contributing](#contributing)).
+Fork it, copy `config.env.example` → `config.env`, and point it at your own Tuya plug. **Pull requests and issues are not accepted** (see [Contributing](#contributing)).
+
+Licensed under [PolyForm Noncommercial 1.0.0](LICENSE): free to use, fork, and modify for **noncommercial** purposes (personal, hobby, education, charity, research). **Commercial use is not allowed.**
 
 ## Why the plug uses a countdown
 
@@ -52,7 +54,6 @@ cp config.env.example config.env
 # edit config.env: PLUG_IP, PLUG_ID, PLUG_KEY, PLUG_VERSION
 chmod 600 config.env
 mkdir -p ~/.config/systemd/user
-# fix User= paths in systemd/internet-checker.service if your home is not /home/rpi
 cp systemd/internet-checker.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now internet-checker.service
@@ -72,7 +73,7 @@ Copy `config.env.example` → `config.env`. All intervals are **seconds**. Reloa
 | `PLUG_OFF_SEC` | 30 | Plug stays off (device-side countdown) |
 | `COOLDOWN_SEC` | 300 | Skip checks after a cycle (modem boot) |
 | `FAILS_BEFORE_CYCLE` | 2 | Consecutive downs before cycling |
-| `PLUG_NAME` / `PLUG_IP` / `PLUG_ID` / `PLUG_KEY` / `PLUG_VERSION` | sbb router @ `.240` | Local Tuya device |
+| `PLUG_NAME` / `PLUG_IP` / `PLUG_ID` / `PLUG_KEY` / `PLUG_VERSION` | `someDevice` / `someIp` / `someDeviceId` | Your plug (from TinyTuya scan/wizard) |
 | `PLUG_SWITCH_DPS` / `PLUG_COUNTDOWN_DPS` | 1 / 9 | DPS ids (`switch_1`, `countdown_1`) |
 | `PROBE_HOSTS` | `1.1.1.1,8.8.8.8` | WAN is up if **any** host answers ICMP or TCP/443 |
 | `PROBE_TIMEOUT_SEC` | 2 | Per-host timeout |
@@ -143,6 +144,10 @@ Unit: `~/.config/systemd/user/internet-checker.service` → `checker.py loop`, `
 - Local Tuya traffic is LAN-only; the **local key** is the credential that matters.
 - Device id and RFC1918 IP in `config.env.example` identify this household’s plug; they are **not** enough to switch it from the internet.
 - `chmod 600` on `config.env` and wizard dumps.
+
+## License
+
+[PolyForm Noncommercial License 1.0.0](LICENSE). You may use, copy, modify, and share this software for personal, hobby, educational, research, and other **noncommercial** purposes. You may **not** use it for commercial purposes. See `LICENSE` for the full terms.
 
 ## Contributing
 

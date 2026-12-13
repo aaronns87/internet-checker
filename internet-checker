@@ -36,7 +36,7 @@ err()  { printf '%s✗%s  %s\n' "$RED" "$RST" "$1" >&2; }
 info() { printf '%s·%s  %s\n' "$DIM" "$RST" "$1"; }
 
 usage() {
-  banner "internet-checker" "WAN watchdog · sbb router plug"
+  banner "internet-checker" "WAN watchdog · Tuya plug"
   cat <<EOF
 ${BOLD}Usage${RST}  ./internet-checker ${CYAN}<command>${RST}
 
