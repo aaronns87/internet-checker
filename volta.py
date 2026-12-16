@@ -657,13 +657,9 @@ def run_log(interval: int | None) -> int:
     log_path = ROOT / "logs" / "volta-checker.log"
     logger = file_logger("volta-checker", log_path)
     last_discover = 0.0
-    started = False
     while True:
         cfg = load_config_optional()
         step = log_interval(interval, cfg)
-        if not started:
-            logger.info("volta-checker started, interval %ss", step)
-            started = True
         trim_log(log_path)
         try:
             plugs = load_devices()

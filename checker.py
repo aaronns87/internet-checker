@@ -458,8 +458,6 @@ def run_check(cfg: dict[str, str], force: bool = False) -> str:
 
 def cmd_loop(cfg: dict[str, str]) -> int:
     STOP_PATH.unlink(missing_ok=True)
-    interval = cfg_int(cfg, "CHECK_INTERVAL_SEC", 30)
-    log.info("Loop started, interval %ss", interval)
     while True:
         if STOP_PATH.exists():
             STOP_PATH.unlink(missing_ok=True)
