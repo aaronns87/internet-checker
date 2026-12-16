@@ -1,0 +1,15 @@
+[Unit]
+Description=Volta plug telemetry log (voltage, power, current)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/internet-checker
+ExecStart=%h/internet-checker/.venv/bin/python %h/internet-checker/volta.py --log
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

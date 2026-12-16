@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import ui
+from logfiles import trim_log, watched_handler
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.env"
@@ -55,28 +56,15 @@ def cfg_int(cfg: dict[str, str], key: str, default: int) -> int:
 def setup_logging(*, console: bool = False) -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     root.handlers.clear()
-    fh = logging.FileHandler(LOG_DIR / "checker.log")
-    fh.setFormatter(fmt)
-    root.addHandler(fh)
+    root.addHandler(watched_handler(LOG_DIR / "checker.log"))
     if console:
         sh = logging.StreamHandler(sys.stdout)
-        sh.setFormatter(fmt)
+        sh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         root.addHandler(sh)
     trim_log(LOG_DIR / "checker.log")
-
-
-def trim_log(path: Path, max_bytes: int = 1_000_000) -> None:
-    try:
-        if path.stat().st_size <= max_bytes:
-            return
-        data = path.read_bytes()[-max_bytes // 2 :]
-        path.write_bytes(data)
-    except OSError:
-        pass
 
 
 def now() -> float:
@@ -478,6 +466,7 @@ def cmd_loop(cfg: dict[str, str]) -> int:
             return 0
         cfg = load_config()
         interval = cfg_int(cfg, "CHECK_INTERVAL_SEC", 30)
+        trim_log(LOG_DIR / "checker.log")
         run_check(cfg, force=False)
         for _ in range(interval):
             if STOP_PATH.exists():

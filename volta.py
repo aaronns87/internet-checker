@@ -143,6 +143,7 @@ def rediscover(
     cfg: dict[str, str],
     *,
     only_ids: set[str] | None = None,
+    quiet: bool = False,
 ) -> list[str]:
     """Update DHCP plugs from LAN broadcast. Returns human notes."""
     targets = []
@@ -155,8 +156,9 @@ def rediscover(
         targets.append(dev)
     if not targets:
         return []
-    ui.note("scanning LAN for DHCP plugs…")
-    sys.stdout.flush()
+    if not quiet:
+        ui.note("scanning LAN for DHCP plugs…")
+        sys.stdout.flush()
     found = lan_index()
     updates: dict[str, dict] = {}
     notes: list[str] = []
@@ -621,13 +623,96 @@ def sleep_interruptible(seconds: float) -> bool:
     return True
 
 
+def _fmt_measure(value: float | None, spec: str, unit: str) -> str:
+    if value is None:
+        return f"— {unit}"
+    return f"{format(value, spec)} {unit}"
+
+
+def format_sample(row: dict) -> str:
+    name = row["name"]
+    if not row["ok"]:
+        return f"{name}  unreachable  {row['error'] or ''}".rstrip()
+    switch = {True: "on", False: "off"}.get(row["switch"], "?")
+    return (
+        f"{name}  {_fmt_measure(row['volts'], '.1f', 'V')}  "
+        f"{_fmt_measure(row['watts'], '.1f', 'W')}  "
+        f"{_fmt_measure(row['amps'], '.3f', 'A')}  switch={switch}"
+    )
+
+
+def log_interval(explicit: int | None, cfg: dict[str, str]) -> int:
+    if explicit is not None:
+        return max(1, explicit)
+    try:
+        return max(1, int(cfg.get("VOLTA_LOG_INTERVAL_SEC") or 30))
+    except ValueError:
+        return 30
+
+
+def run_log(interval: int | None) -> int:
+    """Append voltage, power, and current for every plug to logs/volta-checker.log."""
+    from logfiles import file_logger, trim_log
+
+    log_path = ROOT / "logs" / "volta-checker.log"
+    logger = file_logger("volta-checker", log_path)
+    logger.info("volta-checker started")
+    last_discover = 0.0
+    while True:
+        cfg = load_config_optional()
+        step = log_interval(interval, cfg)
+        trim_log(log_path)
+        try:
+            plugs = load_devices()
+        except SystemExit as exc:
+            logger.error("%s", exc)
+            if not sleep_interruptible(step):
+                break
+            continue
+        if not plugs:
+            logger.error("no plugs with power/voltage DPS in devices.json")
+            if not sleep_interruptible(step):
+                break
+            continue
+        reserved = fixed_ips(cfg)
+        results = poll_all(plugs)
+        failed = {
+            row["id"]
+            for row in results
+            if not row["ok"]
+            and row["id"]
+            and not is_fixed_device({"ip": row["ip"], "id": row["id"]}, reserved, cfg)
+        }
+        missing_ip = any(not str(dev.get("ip") or "").strip() for dev in plugs)
+        due = (time.time() - last_discover) >= DISCOVER_COOLDOWN_SEC
+        if (failed or missing_ip) and (last_discover == 0.0 or due):
+            notes = rediscover(plugs, reserved, cfg, only_ids=failed or None, quiet=True)
+            last_discover = time.time()
+            for note in notes:
+                logger.info("discover %s", note)
+            results = poll_all(plugs)
+        for row in results:
+            line = format_sample(row)
+            if row["ok"]:
+                logger.info("%s", line)
+            else:
+                logger.warning("%s", line)
+        if not sleep_interruptible(step):
+            logger.info("volta-checker stopped")
+            break
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Live Tuya plug power/voltage")
-    parser.add_argument("-n", "--interval", type=int, default=10, help="refresh seconds (default 10)")
+    parser.add_argument("-n", "--interval", type=int, default=None, help="refresh seconds (dashboard default 10, log default 30)")
     parser.add_argument("--once", action="store_true", help="single snapshot, then exit")
     parser.add_argument("--no-discover", action="store_true", help="do not LAN-scan for DHCP IP changes")
+    parser.add_argument("--log", action="store_true", help="append voltage/power/current to logs/volta-checker.log")
     args = parser.parse_args()
-    interval = max(1, args.interval)
+    if args.log:
+        return run_log(args.interval)
+    interval = max(1, args.interval or 10)
 
     plugs = load_devices()
     if not plugs:

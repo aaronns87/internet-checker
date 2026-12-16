@@ -59,8 +59,10 @@ cp config.env.example config.env
 chmod 600 config.env
 mkdir -p ~/.config/systemd/user
 cp systemd/internet-checker.service ~/.config/systemd/user/
+cp systemd/volta-checker.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now internet-checker.service
+systemctl --user enable --now volta-checker.service
 ./internet-checker status
 ./internet-checker simulate
 ```
@@ -81,6 +83,7 @@ Copy `config.env.example` → `config.env`. All intervals are **seconds**. Reloa
 | `PLUG_SWITCH_DPS` / `PLUG_COUNTDOWN_DPS` | 1 / 9 | DPS ids (`switch_1`, `countdown_1`) |
 | `PROBE_HOSTS` | `1.1.1.1,8.8.8.8` | WAN is up if **any** host answers ICMP or TCP/443 |
 | `PROBE_TIMEOUT_SEC` | 2 | Per-host timeout |
+| `VOLTA_LOG_INTERVAL_SEC` | 30 | Seconds between `volta-checker` log lines |
 
 **Never commit `config.env`.** The local key, TinyTuya cloud credentials (`tinytuya.json`), and wizard dumps (`devices.json`, `tuya-raw.json`, `snapshot.json`) are gitignored.
 
@@ -239,6 +242,13 @@ Polls every smart plug in `devices.json` that exposes power + voltage DPS (TinyT
 
 If a plug is unreachable (typical after a router reboot when DHCP issues a new address), volta **UDP-scans the LAN** and remaps it by Tuya device id, then writes the new IP into `devices.json`. The watchdog plug (`PLUG_IP` / `PLUG_ID`) and any `VOLTA_FIXED_IPS` are left alone. `--no-discover` skips this. A rescan is at most every 45s while devices stay down.
 
+`volta-checker` is the same read-only poll as a systemd user service. Every `VOLTA_LOG_INTERVAL_SEC` (default 30) it appends one line per plug — voltage, power, and current — to `logs/volta-checker.log`. Deleting that file does not stop it; the next sample creates it again.
+
+```bash
+systemctl --user enable --now volta-checker.service
+tail -f logs/volta-checker.log
+```
+
 ## Layout
 
 ```
@@ -246,12 +256,14 @@ internet-checker          helper CLI
 volta                     live telemetry
 checker.py                watchdog
 volta.py                  volta implementation
+logfiles.py               log files that reopen after delete
 ui.py                     terminal styling
 config.env.example        template (no secrets)
 systemd/internet-checker.service
+systemd/volta-checker.service
 ```
 
-Unit: `~/.config/systemd/user/internet-checker.service` → `checker.py loop`, `Restart=always`.
+Units under `~/.config/systemd/user/`: `internet-checker.service` → `checker.py loop`, `volta-checker.service` → `volta.py --log`. Both `Restart=always`. `logs/checker.log` is recreated on the next check if you delete it.
 
 ## Security notes
 
