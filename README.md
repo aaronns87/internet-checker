@@ -69,6 +69,14 @@ systemctl --user enable --now volta-checker.service
 
 Helper CLI: `./internet-checker` (colors; `NO_COLOR` / non-TTY supported).
 
+On a later update, from this checkout:
+
+```bash
+./refresh.sh
+```
+
+That pulls `origin/main`, installs `requirements.txt` into `.venv`, copies both user units, and restarts the services. `config.env`, `devices.json`, logs, and state stay put.
+
 ## Configuration
 
 Copy `config.env.example` → `config.env`. All intervals are **seconds**. Reloaded every loop tick (or `./internet-checker restart`).
@@ -253,6 +261,7 @@ tail -f logs/volta-checker.log
 
 ```
 internet-checker          helper CLI
+refresh.sh                git pull and reinstall services
 volta                     live telemetry
 checker.py                watchdog
 volta.py                  volta implementation
