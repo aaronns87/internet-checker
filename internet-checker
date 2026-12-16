@@ -48,7 +48,7 @@ ${BOLD}Service${RST}
   ${CYAN}enable${RST}           start on boot
   ${CYAN}disable${RST}          do not start on boot
   ${CYAN}status${RST}           checker + service
-  ${CYAN}log${RST}              follow logs/checker.log
+  ${CYAN}log${RST}              follow logs/internet-checker.log
 
 ${BOLD}Checks / plug${RST}
   ${CYAN}once${RST}             one internet check
@@ -136,10 +136,10 @@ cmd_status() {
 
 cmd_log() {
   local lines="${1:-80}"
-  banner "log" "logs/checker.log  (Ctrl-C to stop)"
+  banner "log" "logs/internet-checker.log  (Ctrl-C to stop)"
   mkdir -p "$ROOT/logs"
-  touch "$ROOT/logs/checker.log"
-  exec tail -n "$lines" -F "$ROOT/logs/checker.log"
+  touch "$ROOT/logs/internet-checker.log"
+  exec tail -n "$lines" -F "$ROOT/logs/internet-checker.log"
 }
 
 cmd_py() {

@@ -21,6 +21,7 @@ CONFIG_PATH = ROOT / "config.env"
 DEVICES_PATH = ROOT / "devices.json"
 STATE_DIR = ROOT / "state"
 LOG_DIR = ROOT / "logs"
+CHECKER_LOG = LOG_DIR / "internet-checker.log"
 LOCK_PATH = STATE_DIR / "run.lock"
 BLOCK_UNTIL_PATH = STATE_DIR / "block_until"
 FAILS_PATH = STATE_DIR / "fail_count"
@@ -59,12 +60,12 @@ def setup_logging(*, console: bool = False) -> None:
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     root.handlers.clear()
-    root.addHandler(watched_handler(LOG_DIR / "checker.log"))
+    root.addHandler(watched_handler(CHECKER_LOG))
     if console:
         sh = logging.StreamHandler(sys.stdout)
         sh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         root.addHandler(sh)
-    trim_log(LOG_DIR / "checker.log")
+    trim_log(CHECKER_LOG)
 
 
 def now() -> float:
@@ -466,7 +467,7 @@ def cmd_loop(cfg: dict[str, str]) -> int:
             return 0
         cfg = load_config()
         interval = cfg_int(cfg, "CHECK_INTERVAL_SEC", 30)
-        trim_log(LOG_DIR / "checker.log")
+        trim_log(CHECKER_LOG)
         run_check(cfg, force=False)
         for _ in range(interval):
             if STOP_PATH.exists():
@@ -788,7 +789,7 @@ def _print_check_result(result: str, *, forced: bool) -> int:
         ui.error("turn-off countdown cancelled · plug left on")
         return 1
     if result == "cycle-failed":
-        ui.error("plug cycle failed · see logs/checker.log")
+        ui.error("plug cycle failed · see logs/internet-checker.log")
         return 1
     ui.note(result)
     return 0
