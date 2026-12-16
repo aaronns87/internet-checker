@@ -25,6 +25,9 @@ BLOCK_UNTIL_PATH = STATE_DIR / "block_until"
 FAILS_PATH = STATE_DIR / "fail_count"
 LAST_PATH = STATE_DIR / "last"
 STOP_PATH = STATE_DIR / "stop"
+PLUG_OFFLINE_PATH = STATE_DIR / "plug_offline"
+# After a cancelled unsafe countdown, wait before trying again.
+CYCLE_REJECT_BACKOFF_SEC = 120
 
 log = logging.getLogger("internet-checker")
 
@@ -104,6 +107,7 @@ def set_block(seconds: float) -> None:
 def clear_block() -> None:
     BLOCK_UNTIL_PATH.unlink(missing_ok=True)
     FAILS_PATH.unlink(missing_ok=True)
+    PLUG_OFFLINE_PATH.unlink(missing_ok=True)
 
 
 def internet_up(cfg: dict[str, str]) -> bool:
@@ -158,38 +162,191 @@ def plug_device(cfg: dict[str, str]):
     return d
 
 
-def cycle_plug(cfg: dict[str, str]) -> None:
-    off_sec = cfg_int(cfg, "PLUG_OFF_SEC", 30)
-    switch_dps = cfg_int(cfg, "PLUG_SWITCH_DPS", 1)
-    countdown_dps = cfg_int(cfg, "PLUG_COUNTDOWN_DPS", 9)
-    d = plug_device(cfg)
-    log.info(
-        "Cycling plug %s (%s): off %ss with countdown dps %s",
-        cfg.get("PLUG_IP"),
-        cfg.get("PLUG_ID"),
-        off_sec,
-        countdown_dps,
-    )
-    # Countdown is executed on the plug. After the router loses power the Pi
-    # often cannot send the ON command, so the firmware timer is required.
-    payload = {str(countdown_dps): int(off_sec), str(switch_dps): False}
-    result = d.set_multiple_values(payload)
-    log.info("Plug off+countdown result: %s", result)
-    if isinstance(result, dict) and result.get("Error"):
-        raise RuntimeError(f"plug command failed: {result}")
+class PlugOffline(RuntimeError):
+    """LAN status/command failed, so no power-cycle write was confirmed."""
 
-    deadline = now() + off_sec + 5
+
+class CycleRejected(RuntimeError):
+    """Plug armed a turn-off countdown. It was cancelled; relay left on."""
+
+
+def cycle_verdict(switch_on: bool | None, countdown: int | None) -> str:
+    """Decide from a status read taken after an off+countdown command.
+
+    countdown_1 is relative to the relay: on → turn off later, off → turn on later.
+    A countdown while the relay is still on will cut the router and leave it off.
+    """
+    if switch_on is None:
+        return "unknown"
+    remaining = countdown or 0
+    if not switch_on and remaining > 0:
+        return "armed"
+    if switch_on and remaining > 0:
+        return "cancel"
+    if not switch_on:
+        return "arm"
+    return "rejected"
+
+
+def _command_error(result) -> str | None:
+    if isinstance(result, dict) and result.get("Error"):
+        return str(result.get("Error"))
+    return None
+
+
+def _as_int(value) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _switch_countdown(status, switch_dps: int, countdown_dps: int) -> tuple[bool | None, int | None]:
+    dps = _dps_map(status)
+    if not dps:
+        return None, None
+    raw_switch = dps.get(str(switch_dps), dps.get(switch_dps))
+    raw_countdown = dps.get(str(countdown_dps), dps.get(countdown_dps))
+    switch_on = None if raw_switch is None else bool(raw_switch)
+    return switch_on, _as_int(raw_countdown)
+
+
+def _read_plug(device, switch_dps: int, countdown_dps: int) -> tuple[bool | None, int | None]:
+    try:
+        status = device.status()
+    except Exception as exc:  # noqa: BLE001
+        raise PlugOffline(str(exc)) from exc
+    err = _command_error(status)
+    if err:
+        raise PlugOffline(err)
+    return _switch_countdown(status, switch_dps, countdown_dps)
+
+
+def _cancel_turn_off(device, switch_dps: int, countdown_dps: int) -> None:
+    """Clear a countdown that would turn the relay off, and hold the relay on."""
+    cleared = device.set_value(countdown_dps, 0)
+    log.info("Cancel countdown result: %s", cleared)
+    held = device.set_status(True, switch_dps)
+    log.info("Hold switch ON result: %s", held)
+    switch_on, countdown = _read_plug(device, switch_dps, countdown_dps)
+    if switch_on is not True or (countdown or 0) > 0:
+        raise CycleRejected(
+            f"turn-off countdown still armed after cancel (switch={switch_on}, countdown={countdown})"
+        )
+
+
+def _wait_off_window(seconds: float) -> None:
+    deadline = now() + seconds
     while now() < deadline:
         if STOP_PATH.exists():
             log.warning("Stop requested while waiting for plug-off window")
             return
-        time.sleep(2)
+        time.sleep(min(2.0, max(0.0, deadline - now())))
 
+
+def _best_effort_on(device, switch_dps: int) -> None:
     try:
-        on = d.set_status(True, switch_dps)
+        on = device.set_status(True, switch_dps)
         log.info("Best-effort plug ON result: %s", on)
     except Exception as exc:  # noqa: BLE001
         log.info("Could not send ON (expected if router/LAN is down): %s", exc)
+
+
+def cycle_plug(cfg: dict[str, str]) -> str:
+    """Power-cycle the router. Returns 'cycled' or 'turned-on'.
+
+    The countdown is sent after the switch in the same command so the timer is
+    'turn on', not 'turn off'. If the plug only accepts the countdown, that
+    timer is cancelled before it can open the relay.
+    """
+    off_sec = cfg_int(cfg, "PLUG_OFF_SEC", 30)
+    switch_dps = cfg_int(cfg, "PLUG_SWITCH_DPS", 1)
+    countdown_dps = cfg_int(cfg, "PLUG_COUNTDOWN_DPS", 9)
+    device = plug_device(cfg)
+    device.set_socketTimeout(3)
+    device.set_socketRetryLimit(1)
+    switch_on, _countdown = _read_plug(device, switch_dps, countdown_dps)
+    if switch_on is None:
+        raise PlugOffline("switch DPS missing")
+    if not switch_on:
+        log.warning("Relay already off; turning it on and clearing countdown")
+        turned_on = device.set_status(True, switch_dps)
+        log.info("Relay ON result: %s", turned_on)
+        if _command_error(turned_on):
+            raise PlugOffline(_command_error(turned_on) or "relay on failed")
+        cleared = device.set_value(countdown_dps, 0)
+        log.info("Clear countdown result: %s", cleared)
+        return "turned-on"
+
+    # Switch first. Countdown is evaluated against the relay state, so it has
+    # to follow the off — otherwise it schedules a turn-off and nothing turns
+    # the router back on once the AP is dead.
+    payload = {str(switch_dps): False, str(countdown_dps): int(off_sec)}
+    log.info(
+        "Cycling plug %s (%s): %s",
+        cfg.get("PLUG_IP"),
+        cfg.get("PLUG_ID"),
+        payload,
+    )
+    result = device.set_multiple_values(payload)
+    log.info("Plug off+countdown result: %s", result)
+    err = _command_error(result)
+    if err:
+        if "Network" in err or "Unreachable" in err:
+            raise PlugOffline(err)
+        raise RuntimeError(f"plug command failed: {result}")
+
+    ack_on, ack_countdown = _switch_countdown(result, switch_dps, countdown_dps)
+    if cycle_verdict(ack_on, ack_countdown) == "armed":
+        log.info("Plug accepted relay off with turn-on countdown %ss", ack_countdown)
+        _wait_off_window(off_sec + 5)
+        _best_effort_on(device, switch_dps)
+        return "cycled"
+
+    # A countdown-only ack leaves the relay on and turns it off later. Confirm
+    # and cancel that before the timer fires.
+    last_offline: PlugOffline | None = None
+    for _ in range(4):
+        try:
+            switch_on, countdown = _read_plug(device, switch_dps, countdown_dps)
+        except PlugOffline as exc:
+            last_offline = exc
+            time.sleep(0.25)
+            continue
+        verdict = cycle_verdict(switch_on, countdown)
+        if verdict == "armed":
+            log.info("Relay off with turn-on countdown %ss", countdown)
+            _wait_off_window(off_sec + 5)
+            _best_effort_on(device, switch_dps)
+            return "cycled"
+        if verdict == "cancel":
+            log.error(
+                "Plug left the relay on and armed a %ss turn-off countdown; cancelling",
+                countdown,
+            )
+            _cancel_turn_off(device, switch_dps, countdown_dps)
+            raise CycleRejected("countdown would turn the router off and leave it off; cancelled")
+        if verdict == "arm":
+            log.error("Relay is off with no turn-on countdown; arming %ss", off_sec)
+            armed = device.set_value(countdown_dps, int(off_sec))
+            log.info("Arm turn-on result: %s", armed)
+            if _command_error(armed):
+                _best_effort_on(device, switch_dps)
+                raise RuntimeError(f"relay off without turn-on timer: {armed}")
+            continue
+        raise RuntimeError(f"plug ignored cycle command: {result}")
+    log.error(
+        "No status after cycle command (%s); clearing countdown and holding the relay on",
+        last_offline,
+    )
+    try:
+        device.set_value(countdown_dps, 0)
+        device.set_status(True, switch_dps)
+    except Exception as exc:  # noqa: BLE001
+        log.info("Could not clear countdown after a lost status read: %s", exc)
+    raise PlugOffline(str(last_offline) if last_offline else "no status after cycle command")
 
 
 def acquire_lock():
@@ -205,6 +362,21 @@ def acquire_lock():
     fh.write(str(os.getpid()))
     fh.flush()
     return fh
+
+
+def _plug_reachable(cfg: dict[str, str]) -> bool:
+    try:
+        device = plug_device(cfg)
+        device.set_socketTimeout(3)
+        device.set_socketRetryLimit(1)
+        switch_on, _countdown = _read_plug(
+            device,
+            cfg_int(cfg, "PLUG_SWITCH_DPS", 1),
+            cfg_int(cfg, "PLUG_COUNTDOWN_DPS", 9),
+        )
+    except Exception:  # noqa: BLE001
+        return False
+    return switch_on is not None
 
 
 def lock_is_held() -> bool:
@@ -234,6 +406,7 @@ def run_check(cfg: dict[str, str], force: bool = False) -> str:
             if up:
                 write_text(FAILS_PATH, "0\n")
                 write_text(LAST_PATH, f"{now():.3f} up\n")
+                PLUG_OFFLINE_PATH.unlink(missing_ok=True)
                 log.info("Internet up")
                 return "up"
             fails = int(read_float(FAILS_PATH, 0)) + 1
@@ -249,14 +422,43 @@ def run_check(cfg: dict[str, str], force: bool = False) -> str:
 
         off_sec = cfg_int(cfg, "PLUG_OFF_SEC", 30)
         cool = cfg_int(cfg, "COOLDOWN_SEC", 300)
+        if PLUG_OFFLINE_PATH.exists() and not force:
+            if not _plug_reachable(cfg):
+                msg = "skip: plug offline, not sending a cycle"
+                log.warning(msg)
+                write_text(LAST_PATH, f"{now():.3f} plug-offline\n")
+                return msg
+            PLUG_OFFLINE_PATH.unlink(missing_ok=True)
+            write_text(FAILS_PATH, "0\n")
+            set_block(cool)
+            msg = f"plug back on LAN; waiting {cool}s for the router to boot"
+            log.warning(msg)
+            write_text(LAST_PATH, f"{now():.3f} plug-recovered\n")
+            return msg
+
         write_text(LAST_PATH, f"{now():.3f} cycling\n")
         try:
-            cycle_plug(cfg)
+            outcome = cycle_plug(cfg)
+        except PlugOffline as exc:
+            log.warning("Plug unreachable (%s); not power-cycling", exc)
+            write_text(PLUG_OFFLINE_PATH, f"{now():.3f}\n")
+            write_text(LAST_PATH, f"{now():.3f} plug-offline\n")
+            return "plug-offline"
+        except CycleRejected as exc:
+            log.error("Unsafe countdown cancelled: %s", exc)
+            set_block(CYCLE_REJECT_BACKOFF_SEC)
+            write_text(LAST_PATH, f"{now():.3f} cycle-rejected\n")
+            return "cycle-rejected"
         except Exception:
             log.exception("Plug cycle failed")
             write_text(LAST_PATH, f"{now():.3f} cycle-failed\n")
             return "cycle-failed"
         write_text(FAILS_PATH, "0\n")
+        if outcome == "turned-on":
+            set_block(cool)
+            log.info("Relay was off; turned on. Checks blocked for %ss", cool)
+            write_text(LAST_PATH, f"{now():.3f} plug-recovered\n")
+            return "plug-recovered"
         set_block(off_sec + cool)
         log.info("Cycle started; checks blocked for %ss", off_sec + cool)
         return "cycled"
@@ -322,6 +524,7 @@ def cmd_status(cfg: dict[str, str]) -> int:
         ui.kv("cooldown", ui.ok("clear"))
     ui.kv("lock", ui.warn("held") if lock_is_held() else ui.dim("free"))
     ui.kv("stop flag", ui.warn("set") if STOP_PATH.exists() else ui.dim("no"))
+    ui.kv("plug offline", ui.warn("yes") if PLUG_OFFLINE_PATH.exists() else ui.dim("no"))
     ui.kv("last", _format_last(last_raw) if last_raw else ui.dim("none"))
     ui.section("Internet")
     try:
@@ -486,8 +689,9 @@ def cmd_simulate(cfg: dict[str, str]) -> int:
     ui.note("force → cycle plug regardless of internet")
 
     ui.section("Would send (not sent)")
-    ui.note(f"dps {countdown_dps} = {off_sec}   firmware countdown → ON")
-    ui.note(f"dps {switch_dps} = False     power off router")
+    ui.note(f"dps {switch_dps} = False     relay off first")
+    ui.note(f"dps {countdown_dps} = {off_sec}   turn ON after {off_sec}s (relay is already off)")
+    ui.note("if relay stays on with a countdown → cancel it, do not leave a turn-off timer")
     ui.note(f"wait {off_sec}s, best-effort dps {switch_dps} = True")
     ui.note(f"block checks for {off_sec + cool}s")
 
@@ -585,6 +789,15 @@ def _print_check_result(result: str, *, forced: bool) -> int:
     if result == "cycled":
         ui.caution("plug cycle started · checks blocked for off + cooldown")
         return 0
+    if result == "plug-offline" or result.startswith("skip: plug offline"):
+        ui.caution("plug offline · no power command sent")
+        return 0
+    if result == "plug-recovered" or "waiting" in result and "boot" in result:
+        ui.caution(result if result != "plug-recovered" else "plug back · waiting for router boot")
+        return 0
+    if result == "cycle-rejected":
+        ui.error("turn-off countdown cancelled · plug left on")
+        return 1
     if result == "cycle-failed":
         ui.error("plug cycle failed · see logs/checker.log")
         return 1

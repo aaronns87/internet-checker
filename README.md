@@ -10,10 +10,14 @@ Licensed under [PolyForm Noncommercial 1.0.0](LICENSE): free to use, fork, and m
 
 The Tuya plug sits on the **router power cable** (wall → plug → router). When the plug turns off, the LAN/Wi-Fi AP usually dies with the router, so the Pi often **cannot** send “turn on” over the LAN.
 
-The cycle therefore sends, in one local command:
+On this plug `countdown_1` follows the **current relay state**. While the relay is on, the timer turns it **off**. While the relay is off, the timer turns it **on**. A countdown on its own, or a countdown sent before the switch, cuts the router and leaves it off. That is what happened on 2026-12-16: the plug acknowledged only `dps 9`, the router died when the timer fired, and the later ON never landed. Pressing the button brought the plug back, the checker still saw WAN down, and it sent the same turn-off timer again.
+
+The cycle sends one local command with the **switch first**:
 
 - `switch_1 = false` (cut power now)
-- `countdown_1 = PLUG_OFF_SEC` (plug firmware turns itself **on** after that many seconds)
+- `countdown_1 = PLUG_OFF_SEC` (turn **on** after that many seconds, because the relay is already off in this command)
+
+The checker reads the plug back immediately. If the relay is still on and a countdown is running, that timer is cancelled and the cycle is aborted. If the plug disappears and then comes back (the button on the plug), the next checks wait out `COOLDOWN_SEC` so the router can boot before another cycle.
 
 A best-effort ON from the Pi still runs after the wait; it is expected to fail while the router is booting.
 
