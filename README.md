@@ -251,6 +251,7 @@ Tuya’s portal labels move around; if **Create Cloud Project** is missing, look
 | `./volta` | live power/voltage dashboard (10s refresh, Ctrl-C) |
 | `./volta --once` / `./volta -n 5` | one snapshot / 5s interval |
 | `./volta --log` | append combined samples to `logs/volta-checker.log` (default 120s; `-n` overrides) |
+| `./volta-chart` | voltage-over-time chart from `logs/volta-checker.log` |
 
 `force` cycles the **plug**. `force-restart` only restarts the **service**.
 
@@ -282,7 +283,10 @@ A plug that does not answer appears as `Name  unreachable  …` in its slot, and
 ```bash
 systemctl --user enable --now volta-checker.service
 tail -f logs/volta-checker.log
+./volta-chart
 ```
+
+`./volta-chart` draws that log in the same voltage chart as the live dashboard (Y = volts, one sub-column per plug). It shows the newest samples that fit the terminal. `-n 0` draws every sample, `-n N` uses N columns (min–max when a column covers more than one sample), `-t` keeps the last N samples.
 
 ## Logs
 
@@ -296,6 +300,7 @@ Both files are reopened on the next write if you delete them. The services do no
 internet-checker          helper CLI
 refresh.sh                git pull and reinstall services
 volta                     live telemetry
+volta-chart               voltage chart from the volta-checker log
 checker.py                watchdog
 volta.py                  volta implementation
 logfiles.py               log files that reopen after delete

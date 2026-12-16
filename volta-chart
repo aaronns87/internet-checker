@@ -1,0 +1,411 @@
+#!/bin/bash
+# Voltage-over-time chart from logs/volta-checker.log.
+# Same layout as volta: one sub-column per plug, Y = volts, X = time.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+LOG="$ROOT/logs/volta-checker.log"
+height=9
+max_ticks=-1
+tail_n=0
+
+usage() {
+  cat <<'EOF'
+Usage: volta-chart [-n N] [-t N] [-H N] [logfile]
+
+Chart voltage over time from logs/volta-checker.log.
+Dots match volta: one sub-column per plug, Y = volts, X = time.
+
+  -n N     time columns (default: newest samples that fit; 0 = every sample)
+  -t N     use only the last N samples
+  -H N     chart height in rows (default: 9)
+
+When -n is smaller than the sample count, each column is the min–max of that slice.
+  logfile  default: logs/volta-checker.log
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -n|--points)
+      [[ $# -ge 2 ]] || { echo "volta-chart: -n needs a number" >&2; exit 1; }
+      max_ticks="$2"
+      shift 2
+      ;;
+    -t|--tail)
+      [[ $# -ge 2 ]] || { echo "volta-chart: -t needs a number" >&2; exit 1; }
+      tail_n="$2"
+      shift 2
+      ;;
+    -H|--height)
+      [[ $# -ge 2 ]] || { echo "volta-chart: -H needs a number" >&2; exit 1; }
+      height="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "volta-chart: unknown option $1" >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      if [[ -n "${log_set:-}" ]]; then
+        echo "volta-chart: extra argument: $1" >&2
+        exit 1
+      fi
+      LOG="$1"
+      log_set=1
+      shift
+      ;;
+  esac
+done
+
+if [[ $# -gt 0 ]]; then
+  echo "volta-chart: extra argument: $1" >&2
+  exit 1
+fi
+
+if ! [[ "$max_ticks" =~ ^[0-9]+$|^-1$ ]]; then
+  echo "volta-chart: -n must be a number" >&2
+  exit 1
+fi
+if ! [[ "$tail_n" =~ ^[0-9]+$ ]]; then
+  echo "volta-chart: -t must be a number" >&2
+  exit 1
+fi
+if ! [[ "$height" =~ ^[0-9]+$ ]] || [[ "$height" -lt 2 || "$height" -gt 80 ]]; then
+  echo "volta-chart: -H must be 2..80" >&2
+  exit 1
+fi
+
+if [[ ! -f "$LOG" ]]; then
+  echo "volta-chart: no log at $LOG" >&2
+  exit 1
+fi
+
+if ! command -v awk >/dev/null 2>&1; then
+  echo "volta-chart: awk is required" >&2
+  exit 1
+fi
+
+if [[ -t 1 ]]; then
+  cols=$(tput cols 2>/dev/null || true)
+else
+  cols="${COLUMNS:-100}"
+fi
+if ! [[ "$cols" =~ ^[0-9]+$ ]] || [[ "$cols" -lt 40 ]]; then
+  cols=80
+fi
+
+use_color=1
+if [[ ! -t 1 || -n "${NO_COLOR+x}" || "${TERM:-}" == "dumb" ]]; then
+  use_color=0
+fi
+
+export LC_NUMERIC=C
+
+awk -v height="$height" -v max_ticks="$max_ticks" -v tail_n="$tail_n" \
+  -v term_cols="$cols" -v use_color="$use_color" '
+function device_index(name,   i) {
+  for (i = 1; i <= ndev; i++) if (names[i] == name) return i
+  ndev++
+  names[ndev] = name
+  return ndev
+}
+
+function paint(di, ch,   slotc) {
+  if (!use_color) return ch
+  slotc = (di - 1) % 3
+  return cols_c[slotc] ch reset
+}
+
+function dim(s) {
+  if (!use_color) return s
+  return dim_on s reset
+}
+
+function tlabel(idx) {
+  if (dates[src_from] == dates[sample]) return times[idx]
+  return substr(dates[idx], 6, 5) " " times[idx]
+}
+
+function row_of(v,   t, r) {
+  t = (v - vmin) / (vmax - vmin)
+  r = int(t * (height - 1) + 0.5)
+  if (r < 0) r = 0
+  if (r > height - 1) r = height - 1
+  return r
+}
+
+function plot_put(di, b, s,   v) {
+  if (!mentioned[di, s] || !okv[di, s]) return
+  v = volt[di, s]
+  if (!ploto[di, b]) {
+    plotmin[di, b] = v
+    plotmax[di, b] = v
+  } else {
+    if (v < plotmin[di, b]) plotmin[di, b] = v
+    if (v > plotmax[di, b]) plotmax[di, b] = v
+  }
+  plotv[di, b] = v
+  ploto[di, b] = 1
+}
+
+function parse_name(part, rs,   name) {
+  name = substr(part, 1, rs - 1)
+  sub(/^[[:space:]]+/, "", name)
+  sub(/[[:space:]]+$/, "", name)
+  return name
+}
+
+BEGIN {
+  sample = 0
+  ndev = 0
+  numeric = 0
+  height += 0
+  if (height < 2) height = 2
+  esc = sprintf("%c", 27)
+  cols_c[0] = esc "[1;36m"
+  cols_c[1] = esc "[1;35m"
+  cols_c[2] = esc "[1;33m"
+  reset = esc "[0m"
+  dim_on = esc "[2m"
+  bold_on = esc "[1m"
+}
+
+{
+  line = $0
+  gsub(/\r/, "", line)
+  if (line !~ /^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}[,.][0-9]+ (INFO|WARNING) /)
+    next
+  date = substr(line, 1, 10)
+  clock = substr(line, 12, 8)
+  msg = line
+  sub(/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}[,.][0-9]+ (INFO|WARNING) /, "", msg)
+  if (msg ~ /^discover /) next
+  if (index(msg, " V") == 0 && index(msg, "unreachable") == 0) next
+
+  sample++
+  times[sample] = clock
+  dates[sample] = date
+  any = 0
+  rest = msg
+  while (rest != "") {
+    p = index(rest, " | ")
+    if (p == 0) {
+      part = rest
+      rest = ""
+    } else {
+      part = substr(rest, 1, p - 1)
+      rest = substr(rest, p + 3)
+    }
+    if (match(part, /  [0-9]+(\.[0-9]+)? V/)) {
+      rs = RSTART
+      rl = RLENGTH
+      name = parse_name(part, rs)
+      vtok = substr(part, rs, rl)
+      gsub(/[^0-9.]/, "", vtok)
+      if (name != "" && vtok != "") {
+        di = device_index(name)
+        mentioned[di, sample] = 1
+        okv[di, sample] = 1
+        volt[di, sample] = vtok + 0
+        numeric++
+        any = 1
+      }
+    } else if (match(part, /  /)) {
+      name = parse_name(part, RSTART)
+      if (name != "") {
+        di = device_index(name)
+        mentioned[di, sample] = 1
+        any = 1
+      }
+    }
+  }
+  if (!any) {
+    delete times[sample]
+    delete dates[sample]
+    sample--
+  }
+}
+
+END {
+  if (sample < 1 || ndev < 1) {
+    print "  voltage chart: waiting for samples"
+    exit 1
+  }
+  if (numeric < 1) {
+    print "  voltage chart: no voltage yet"
+    exit 1
+  }
+
+  src_from = 1
+  if (tail_n + 0 > 0 && sample > tail_n) src_from = sample - tail_n + 1
+  src_n = sample - src_from + 1
+
+  slot = ndev + 1
+  if (max_ticks + 0 < 0) {
+    budget = term_cols - 11
+    if (budget < slot) budget = slot
+    ticks = int(budget / slot)
+    if (ticks < 1) ticks = 1
+    if (ticks > src_n) ticks = src_n
+    if (ticks < src_n) {
+      src_from = src_from + src_n - ticks
+      src_n = ticks
+    }
+  } else if (max_ticks + 0 == 0) {
+    ticks = src_n
+  } else {
+    ticks = max_ticks + 0
+    if (ticks > src_n) ticks = src_n
+    if (ticks < 1) ticks = 1
+  }
+
+  if (ticks >= src_n) {
+    pticks = src_n
+    for (i = 1; i <= src_n; i++) {
+      s = src_from + i - 1
+      for (di = 1; di <= ndev; di++) plot_put(di, i, s)
+    }
+  } else {
+    pticks = ticks
+    for (i = 1; i <= src_n; i++) {
+      s = src_from + i - 1
+      b = int(((i - 1) * ticks) / src_n) + 1
+      if (b < 1) b = 1
+      if (b > ticks) b = ticks
+      for (di = 1; di <= ndev; di++) plot_put(di, b, s)
+    }
+  }
+
+  have = 0
+  for (di = 1; di <= ndev; di++) {
+    for (b = 1; b <= pticks; b++) {
+      if (!ploto[di, b]) continue
+      v = plotmin[di, b]
+      if (!have || v < lo) lo = v
+      v = plotmax[di, b]
+      if (!have || v > hi) hi = v
+      have = 1
+    }
+  }
+  if (!have) {
+    print "  voltage chart: no voltage yet"
+    exit 1
+  }
+
+  span = hi - lo
+  if (span > 0) pad = span * 0.15
+  else pad = 1.0
+  if (pad < 0.5) pad = 0.5
+  vmin = lo - pad
+  vmax = hi + pad
+  if (vmax - vmin < 2) {
+    mid = (vmin + vmax) / 2
+    vmin = mid - 1
+    vmax = mid + 1
+  }
+
+  plot_w = pticks * slot
+  for (di = 1; di <= ndev; di++) {
+    last = -1
+    for (b = 1; b <= pticks; b++) {
+      x = (b - 1) * slot + di
+      if (!ploto[di, b]) {
+        last = -1
+        continue
+      }
+      r = row_of(plotv[di, b])
+      rmin = row_of(plotmin[di, b])
+      rmax = row_of(plotmax[di, b])
+      # One sample per column matches volta: a stem from the previous dot.
+      # A column that covers several samples is the min–max range instead.
+      if (pticks >= src_n && last >= 0 && r != last) {
+        step = (r > last) ? 1 : -1
+        for (y = last; y != r; y += step) {
+          if (grid[y, x] == "") {
+            grid[y, x] = "│"
+            gridc[y, x] = di
+          }
+        }
+      }
+      if (rmax > rmin) {
+        for (y = rmin; y <= rmax; y++) {
+          if (grid[y, x] == "") {
+            grid[y, x] = "│"
+            gridc[y, x] = di
+          }
+        }
+      }
+      grid[r, x] = (b == pticks) ? "●" : "•"
+      gridc[r, x] = di
+      last = r
+    }
+  }
+
+  if (use_color) print bold_on "Voltage over time" reset
+  else print "Voltage over time"
+  legend = ""
+  for (di = 1; di <= ndev; di++) {
+    if (di > 1) legend = legend "   "
+    legend = legend paint(di, "● " names[di])
+  }
+  print "  " legend
+
+  for (y = height - 1; y >= 0; y--) {
+    vlabel = vmin + (vmax - vmin) * y / (height - 1)
+    printf "  %s%6.1f ┤%s", (use_color ? dim_on : ""), vlabel, (use_color ? reset : "")
+    for (x = 1; x <= plot_w; x++) {
+      ch = grid[y, x]
+      if (ch == "") {
+        printf " "
+      } else {
+        printf "%s", paint(gridc[y, x], ch)
+      }
+    }
+    printf "\n"
+  }
+
+  rule = ""
+  for (x = 1; x <= plot_w; x++) rule = rule "─"
+  printf "%s         └%s%s\n", (use_color ? dim_on : ""), rule, (use_color ? reset : "")
+
+  full_left = tlabel(src_from)
+  full_right = tlabel(sample)
+  left = full_left
+  right = full_right
+  if (length(left) + length(right) + 1 > plot_w) {
+    left = times[src_from]
+    right = times[sample]
+  }
+  if (length(left) + length(right) + 1 > plot_w) {
+    left = substr(times[src_from], 1, 5)
+    right = substr(times[sample], 1, 5)
+  }
+  if (length(left) + length(right) + 1 <= plot_w) {
+    gap = plot_w - length(left) - length(right)
+    if (gap < 1) gap = 1
+    printf "%s          %s%*s%s%s\n", (use_color ? dim_on : ""), left, gap, "", right, (use_color ? reset : "")
+  }
+
+  print "  " dim("Y = volts  ·  X = time  ·  same voltage → dots side by side")
+  if (src_from > 1)
+    extra = "last " src_n " of " sample " samples"
+  else
+    extra = sample " samples"
+  if (pticks < src_n)
+    extra = extra " · " pticks " columns · bar = min–max"
+  extra = extra sprintf(" · %.1f–%.1f V", lo, hi)
+  if (left != full_left || right != full_right)
+    extra = extra " · " full_left " → " full_right
+  print "  " dim(extra)
+}
+' "$LOG"
