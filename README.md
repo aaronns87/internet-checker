@@ -250,7 +250,7 @@ Polls every smart plug in `devices.json` that exposes power + voltage DPS (TinyT
 
 If a plug is unreachable (typical after a router reboot when DHCP issues a new address), volta **UDP-scans the LAN** and remaps it by Tuya device id, then writes the new IP into `devices.json`. The watchdog plug (`PLUG_IP` / `PLUG_ID`) and any `VOLTA_FIXED_IPS` are left alone. `--no-discover` skips this. A rescan is at most every 45s while devices stay down.
 
-`volta-checker` is the same read-only poll as a systemd user service. Every `VOLTA_LOG_INTERVAL_SEC` (default 30) it appends one line per plug — voltage, power, and current — to `logs/volta-checker.log`. Deleting that file does not stop it; the next sample creates it again.
+`volta-checker` is the same read-only poll as a systemd user service. Every `VOLTA_LOG_INTERVAL_SEC` (default 30) it appends one line to `logs/volta-checker.log` with every plug's voltage, power, and current, separated by `|`. Deleting that file does not stop it; the next sample creates it again.
 
 ```bash
 systemctl --user enable --now volta-checker.service

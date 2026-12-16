@@ -691,12 +691,11 @@ def run_log(interval: int | None) -> int:
             for note in notes:
                 logger.info("discover %s", note)
             results = poll_all(plugs)
-        for row in results:
-            line = format_sample(row)
-            if row["ok"]:
-                logger.info("%s", line)
-            else:
-                logger.warning("%s", line)
+        line = " | ".join(format_sample(row) for row in results)
+        if all(row["ok"] for row in results):
+            logger.info("%s", line)
+        else:
+            logger.warning("%s", line)
         if not sleep_interruptible(step):
             logger.info("volta-checker stopped")
             break
