@@ -110,7 +110,7 @@ Copy `config.env.example` → `config.env`. All intervals are **seconds**. Reloa
 | `PLUG_SWITCH_DPS` / `PLUG_COUNTDOWN_DPS` | 1 / 9 | DPS ids (`switch_1`, `countdown_1`) |
 | `PROBE_HOSTS` | `1.1.1.1,8.8.8.8` | WAN is up if **any** host answers ICMP or TCP/443 |
 | `PROBE_TIMEOUT_SEC` | 2 | Per-host timeout |
-| `VOLTA_LOG_INTERVAL_SEC` | 120 | Seconds between `volta-checker` log lines |
+| `VOLTA_LOG_INTERVAL_SEC` | 600 | Seconds between `volta-checker` log lines |
 
 **Never commit `config.env`.** The local key, TinyTuya cloud credentials (`tinytuya.json`), and wizard dumps (`devices.json`, `tuya-raw.json`, `snapshot.json`) are gitignored.
 
@@ -250,7 +250,7 @@ Tuya’s portal labels move around; if **Create Cloud Project** is missing, look
 | `./internet-checker unlock` | clear cooldown / fail count |
 | `./volta` | live power/voltage dashboard (10s refresh, Ctrl-C) |
 | `./volta --once` / `./volta -n 5` | one snapshot / 5s interval |
-| `./volta --log` | append combined samples to `logs/volta-checker.log` (default 120s; `-n` overrides) |
+| `./volta --log` | append combined samples to `logs/volta-checker.log` (default 600s; `-n` overrides) |
 | `./volta-chart` | voltage-over-time chart from `logs/volta-checker.log` |
 
 `force` cycles the **plug**. `force-restart` only restarts the **service**.
@@ -272,7 +272,7 @@ Polls every smart plug in `devices.json` that exposes power + voltage DPS (TinyT
 
 If a plug is unreachable (typical after a router reboot when DHCP issues a new address), volta **UDP-scans the LAN** and remaps it by Tuya device id, then writes the new IP into `devices.json`. The watchdog plug (`PLUG_IP` / `PLUG_ID`) and any `VOLTA_FIXED_IPS` are left alone. `--no-discover` skips this. A rescan is at most every 45s while devices stay down.
 
-`volta-checker` is that same poll as a systemd user service (`volta.py --log`). Every `VOLTA_LOG_INTERVAL_SEC` (default 120, two minutes) it appends **one line** to `logs/volta-checker.log`. Every plug is on that line, separated by `|`:
+`volta-checker` is that same poll as a systemd user service (`volta.py --log`). Every `VOLTA_LOG_INTERVAL_SEC` (default 600, ten minutes) it appends **one line** to `logs/volta-checker.log`. Every plug is on that line, separated by `|`:
 
 ```
 2026-12-16 13:11:01 INFO SBB Router  221.0 V  13.2 W  0.114 A  switch=on | Pump Heater  229.6 V  0.0 W  0.000 A  switch=on | Cat House  220.0 V  0.0 W  0.000 A  switch=off

@@ -645,7 +645,7 @@ def log_interval(explicit: int | None, cfg: dict[str, str]) -> int:
     if explicit is not None:
         return max(1, explicit)
     try:
-        return max(1, int(cfg.get("VOLTA_LOG_INTERVAL_SEC") or 120))
+        return max(1, int(cfg.get("VOLTA_LOG_INTERVAL_SEC") or 600))
     except ValueError:
         return 30
 
@@ -703,7 +703,7 @@ def run_log(interval: int | None) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Live Tuya plug power/voltage")
-    parser.add_argument("-n", "--interval", type=int, default=None, help="refresh seconds (dashboard default 10, log default 120)")
+    parser.add_argument("-n", "--interval", type=int, default=None, help="refresh seconds (dashboard default 10, log default 600)")
     parser.add_argument("--once", action="store_true", help="single snapshot, then exit")
     parser.add_argument("--no-discover", action="store_true", help="do not LAN-scan for DHCP IP changes")
     parser.add_argument("--log", action="store_true", help="append voltage/power/current to logs/volta-checker.log")
